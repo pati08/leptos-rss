@@ -14,6 +14,7 @@ pub async fn react_to_message(message: UserMessage, state: AppState) {
                     message: msg,
                     reply_to: message.reply_to,
                     id: 0,
+                    prev_versions: message.prev_versions,
                 },
             })
             .await;

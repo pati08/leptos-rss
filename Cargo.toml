@@ -1,10 +1,10 @@
-[workspace]
-resolver = "2"
-
 [package]
 name = "rss-chat"
 version = "1.0.3"
 edition = "2021"
+
+[workspace]
+resolver = "2"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

@@ -60,7 +60,7 @@
 
       dockerImage = targetPkgs: targetPkgs.dockerTools.buildImage {
         name = cargoPkgName;
-        tag = "latest";
+        tag = version;
 
         copyToRoot = [ (server targetPkgs) siteDerivation ];
 

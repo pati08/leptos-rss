@@ -9,6 +9,7 @@ pub struct UserMessage {
     pub message: String,
     pub reply_to: Option<u32>,
     pub id: u32,
+    pub prev_versions: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -33,19 +34,37 @@ pub enum ClientMessage {
     Typed,
     ReadMessages { earliest: u32 },
     VisibilityUpdate(VisibilityState),
+    MakeEdit { message: u32, new_message: String },
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub enum ServerMessage {
-    MessagesRead { by_user: String, earliest: u32 },
-    MessageSent { message: UserMessage },
-    UserTyping { user: String },
-    UserStoppedTyping { user: String },
-    // UserOnline { user: String },
-    // UserOffline { user: String },
-    OnlineUsersUpdate { users: Vec<String> },
-    UserObserving { user: String },
-    UserNotObserving { user: String },
+    MessagesRead {
+        by_user: String,
+        earliest: u32,
+    },
+    MessageSent {
+        message: UserMessage,
+    },
+    UserTyping {
+        user: String,
+    },
+    UserStoppedTyping {
+        user: String,
+    },
+    OnlineUsersUpdate {
+        users: Vec<String>,
+    },
+    UserObserving {
+        user: String,
+    },
+    UserNotObserving {
+        user: String,
+    },
+    ReplaceMessage {
+        message: u32,
+        new_message: UserMessage,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -188,6 +207,21 @@ where
                                 .cloned()
                                 .collect();
                         }),
+                    Some(ServerMessage::ReplaceMessage {
+                        message,
+                        new_message,
+                    }) => {
+                        messages.update(move |messages| {
+                            for msg in messages.iter_mut() {
+                                if msg.get().message.id == *message {
+                                    msg.update(|v| {
+                                        v.message = new_message.clone()
+                                    });
+                                    break;
+                                }
+                            }
+                        });
+                    }
                 })
             });
         }
@@ -229,6 +263,7 @@ where
                 sender,
                 message,
                 reply_to,
+                prev_versions: vec![],
             },
         };
         (self.send)(&message);

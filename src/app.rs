@@ -470,6 +470,20 @@ fn MessageDisplay(
             ().into_any()
         }
     };
+    let is_edited = {
+        let message = message.clone();
+        move || message.get().message.prev_versions.len() > 0
+    };
+    let edited_html = move || {
+        if is_edited() {
+            view! {
+                <p class="text-it">"(Edited)"</p>
+            }
+            .into_any()
+        } else {
+            ().into_any()
+        }
+    };
     view! {
         <div class="hover:bg-gray-200 transition w-screen px-2 py-4">
             {let message = message.clone(); let name = name.clone(); move || {
@@ -485,7 +499,10 @@ fn MessageDisplay(
             {reply_box}
             <div class="hover:bg-gray-200 transition flex flex-row w-full">
                 <div class="grow pr-8">
-                    <div class="font-bold text-gray-700">{ let message = message.clone(); move || message.get().message.sender }</div>
+                    <div>
+                        <p class="font-bold text-gray-700">{ let message = message.clone(); move || message.get().message.sender }</p>
+                        {edited_html}
+                    </div>
                     <div inner_html={ let message = message.clone(); move || message.get().message.message }></div>
                 </div>
                 <div class="text-right text-gray-700 flex flex-row items-center shrink-0">

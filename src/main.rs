@@ -1,5 +1,10 @@
 #![feature(let_chains)]
 
+// TODO:
+// - [ ] Improve connection reliability
+// - [ ] Improve visibility detection
+// - [ ] Add message editing
+
 use cfg_if::cfg_if;
 use rss_chat::socket::{ServerMessage, UserMessage, VisibilityState};
 
@@ -32,6 +37,7 @@ enum ServerStateMessage {
     NewMessage { message: UserMessage },
     UserReadMessages { user: String, earliest: u32 },
     VisbilityUpdate { user: String, vis: VisibilityState },
+    MessageEdited { message: u32, new_message: String },
 }
 
 #[cfg(feature = "ssr")]
@@ -162,50 +168,15 @@ async fn main() {
                     let original = message.clone();
                     message.id = current_message_id;
                     current_message_id += 1;
-                    message.message = message
-                        .message
-                        .lines()
-                        .map(|line| line.trim_end()) // Trim trailing spaces
-                        .collect::<Vec<_>>() // Collect into a Vec
-                        .join("  \n"); // Join with Markdown's line break syntax (two spaces + newline)
+                    let message_html_safe = message.get_safe_html();
 
-                    // Configure commonmark extensions
-                    let mut comrak_options = comrak::Options::default();
-                    macro_rules! enable_exts {
-                        ($($x:ident),+ $(,)?) => {{
-                            $(
-                                comrak_options.extension.$x = true;
-                            )*
-                        }};
-                    }
-                    enable_exts! {
-                        table,
-                        strikethrough,
-                        autolink,
-
-                        // TODO: Implement CSS for this
-                        alerts,
-
-                        // TODO: Implement mathjax to SVG, then add math things
-
-                        wikilinks_title_after_pipe,
-                        underline,
-                        subscript,
-                        multiline_block_quotes,
-                    };
-                    comrak_options.render.hardbreaks = true;
-                    comrak_options.render.escape = true;
-                    comrak_options.render.ignore_empty_links = true;
-                    comrak_options.parse.smart = true;
-
-                    message.message = comrak::markdown_to_html(
-                        &message.message,
-                        &comrak_options,
-                    );
+                    message.message_html_safe = Some(message_html_safe);
+                    message.message_short = Some(message.get_short());
                     log::debug!("Sending message:\n{message:?}");
                     send_msg(ServerMessage::MessageSent {
                         message: message.clone(),
                     });
+
                     let app_state = app_state.clone();
                     tokio::spawn(async move {
                         commands::react_to_message(original, app_state).await;
@@ -249,6 +220,15 @@ async fn main() {
                         }
                     }
                 }
+                ServerStateMessage::MessageEdited {
+                    message,
+                    new_message,
+                } => send_msg(ServerMessage::ReplaceMessage {
+                    message,
+                    new_html: rss_chat::socket::md_to_html(&new_message),
+                    new_short: rss_chat::socket::shorten(&new_message),
+                    new_md: new_message,
+                }),
             }
         }
     });
@@ -390,6 +370,18 @@ async fn handle_socket_read(
                     .send(ServerStateMessage::VisbilityUpdate {
                         user: name.clone(),
                         vis,
+                    })
+                    .await;
+            }
+            ClientMessage::MakeEdit {
+                message,
+                new_message,
+            } => {
+                let _ = state
+                    .state_tx
+                    .send(ServerStateMessage::MessageEdited {
+                        message,
+                        new_message,
                     })
                     .await;
             }

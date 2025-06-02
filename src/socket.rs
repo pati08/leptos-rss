@@ -2,11 +2,14 @@ use leptos::prelude::*;
 use leptos_use::core::ConnectionReadyState;
 use serde::{Deserialize, Serialize};
 
+// TODO: Split this into two types for before and after the server does its thing
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct UserMessage {
     pub send_time: chrono::DateTime<chrono::Utc>,
     pub sender: String,
-    pub message: String,
+    pub message_md: String,
+    pub message_short: Option<String>,
+    pub message_html_safe: Option<String>,
     pub reply_to: Option<u32>,
     pub id: u32,
     pub prev_versions: Vec<String>,
@@ -63,7 +66,9 @@ pub enum ServerMessage {
     },
     ReplaceMessage {
         message: u32,
-        new_message: UserMessage,
+        new_md: String,
+        new_html: String,
+        new_short: String,
     },
 }
 
@@ -84,12 +89,66 @@ impl std::fmt::Display for Heartbeat {
 }
 
 impl UserMessage {
-    pub fn preview(&self) -> String {
-        if self.message.len() <= 40 {
-            self.message.clone()
-        } else {
-            format!("{}...", self.message.chars().take(37).collect::<String>())
-        }
+    // TODO: reconsider formatting for this
+    pub fn get_short(&self) -> String {
+        shorten(&self.message_md)
+    }
+    #[cfg(feature = "ssr")]
+    pub fn get_safe_html(&self) -> String {
+        md_to_html(&self.message_md)
+    }
+}
+
+#[cfg(feature = "ssr")]
+pub fn md_to_html(md: &str) -> String {
+    let mut res = md
+        .lines()
+        .map(|line| line.trim_end())
+        .collect::<Vec<_>>()
+        .join("  \n");
+
+    let mut comrak_options = comrak::Options::default();
+    macro_rules! enable_exts {
+        ($($x:ident),+ $(,)?) => {{
+            $(
+                comrak_options.extension.$x = true;
+            )*
+        }};
+    }
+
+    enable_exts! {
+        table,
+        strikethrough,
+        autolink,
+
+        // TODO: Implement CSS for this
+        alerts,
+
+        // TODO: Implement mathjax to SVG, then add math things
+
+        wikilinks_title_after_pipe,
+        underline,
+        subscript,
+        multiline_block_quotes,
+    };
+    comrak_options.render.hardbreaks = true;
+    comrak_options.render.escape = true;
+    comrak_options.render.ignore_empty_links = true;
+    comrak_options.parse.smart = true;
+
+    res = comrak::markdown_to_html(&res, &comrak_options);
+
+    res
+}
+pub fn shorten(md: &str) -> String {
+    let message_oneline = md.replace('\n', " ⏎  ");
+    if message_oneline.len() <= 40 {
+        message_oneline
+    } else {
+        format!(
+            "{}...",
+            message_oneline.chars().take(37).collect::<String>()
+        )
     }
 }
 
@@ -209,16 +268,22 @@ where
                         }),
                     Some(ServerMessage::ReplaceMessage {
                         message,
-                        new_message,
+                        new_md,
+                        new_html,
+                        new_short,
                     }) => {
                         messages.update(move |messages| {
-                            for msg in messages.iter_mut() {
-                                if msg.get().message.id == *message {
-                                    msg.update(|v| {
-                                        v.message = new_message.clone()
-                                    });
-                                    break;
-                                }
+                            if let Some(msg) = messages
+                                .iter_mut()
+                                .find(|i| i.get().message.id == *message)
+                            {
+                                msg.update(|v| {
+                                    v.message.message_md = new_md.clone();
+                                    v.message.message_html_safe =
+                                        Some(new_html.clone());
+                                    v.message.message_short =
+                                        Some(new_short.clone());
+                                });
                             }
                         });
                     }
@@ -261,7 +326,9 @@ where
                 id: 0,
                 send_time,
                 sender,
-                message,
+                message_md: message,
+                message_short: None,
+                message_html_safe: None,
                 reply_to,
                 prev_versions: vec![],
             },

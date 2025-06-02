@@ -168,9 +168,6 @@ fn Feed(name: String) -> impl IntoView {
     use crate::socket::*;
     use leptos_use::UseWebSocketReturn;
 
-    let settings =
-        use_cookie::<Settings, codee::string::JsonSerdeCodec>("rss-settings");
-
     let UseWebSocketReturn {
         ready_state,
         message,
@@ -209,9 +206,6 @@ fn Feed(name: String) -> impl IntoView {
 
     {
         let conn = connection.clone();
-        let vis = if web_sys::VisibilityState::Visible != visibility.get() {
-        } else {
-        };
         Effect::new(move || {
             conn.update_visiblity(visibility.get());
         });
@@ -233,7 +227,7 @@ fn Feed(name: String) -> impl IntoView {
                                     "Message from {}",
                                     message.sender
                                 ))
-                                .body(message.preview()),
+                                .body(message.get_short()),
                         );
                     }
                     VisibilityState::Visible => conn.read_messages(),
@@ -287,38 +281,16 @@ fn Feed(name: String) -> impl IntoView {
 
     let (emoji_picker_open, set_emoji_picker_open) = signal(false);
 
-    let reply_text = move || {
+    let reply_message = move || {
         reply.get().and_then(|r| {
             messages
                 .get()
                 .iter()
                 .find(|m| m.get().message.id == r)
-                .map(|v| v.get().message.message)
+                .map(|v| v.get().clone())
         })
     };
-    let reply_box = move || {
-        if let Some(reply_text) = reply_text() {
-            view! {
-                <div class="flex gap-2 justify-center items-center bg-gray-100 py-2 px-4 rounded w-screen">
-                    <div class="grow">
-                        <div class="text-bold text-gray-700 text-sm">"Replying to"</div>
-                        <div inner_html=move || reply_text.clone()></div>
-                    </div>
-                    <button
-                        class="p-1 rounded shadow"
-                        on:click=move |ev| {
-                            set_reply.set(None);
-                            ev.stop_propagation();
-                        }
-                    >
-                        "❌"
-                    </button>
-                </div>
-            }.into_any()
-        } else {
-            ().into_any()
-        }
-    };
+    let reply_message = Signal::derive(reply_message);
 
     view! {
         {
@@ -374,7 +346,7 @@ fn Feed(name: String) -> impl IntoView {
         </div>
         <Messages messages=messages name=name.clone() set_reply=set_reply />
         <div class="fixed bottom-0 left-0 flex w-screen flex-col items-center justify-center">
-            {reply_box}
+            <ReplyInfo message=reply_message />
             <form
                 // class="fixed bottom-0 left-0 flex w-screen flex-row items-center justify-center gap-2 bg-gray-200 p-3"
                 class="flex w-screen flex-row items-center justify-center gap-2 bg-gray-200 p-3"
@@ -419,6 +391,35 @@ fn Feed(name: String) -> impl IntoView {
 }
 
 #[component]
+fn ReplyInfo(message: Signal<Option<UserMessageClient>>) -> impl IntoView {
+    move || {
+        if let Some(UserMessageClient {
+            message:
+                crate::socket::UserMessage {
+                    sender: sender_name,
+                    message_short: reply_text,
+                    ..
+                },
+            ..
+        }) = message.get()
+        {
+            view! {
+                <div class="bg-gray-100 pl-2 pr-20 py-1 rounded mb-2">
+                    <div class="text-gray-700 text-sm">
+                        <span class="italic">"Replying to "</span>
+                        {sender_name}
+                    </div>
+                    <div inner_html=move || reply_text.clone()></div>
+                </div>
+            }
+            .into_any()
+        } else {
+            ().into_any()
+        }
+    }
+}
+
+#[component]
 fn Messages(
     messages: ReadSignal<Vec<ArcRwSignal<crate::socket::UserMessageClient>>>,
     name: String,
@@ -433,7 +434,7 @@ fn Messages(
                 <MessageDisplay
                     name=name.clone()
                     message=message.clone()
-                    set_reply=set_reply.clone()
+                    set_reply=set_reply
                     messages=messages/>
             </For>
         </div>
@@ -448,31 +449,18 @@ fn MessageDisplay(
     messages: ReadSignal<Vec<ArcRwSignal<UserMessageClient>>>,
 ) -> impl IntoView {
     let message_2 = message.clone();
-    let reply_text = move || {
+    let reply_message = move || {
         message_2.get().message.reply_to.and_then(|r| {
             messages
                 .get()
                 .iter()
                 .find(|m| m.get().message.id == r)
-                .map(|v| v.get().message.message)
+                .map(|v| v.get().clone())
         })
-    };
-    let reply_box = move || {
-        if let Some(reply_text) = reply_text() {
-            view! {
-            <div class="bg-gray-100 pl-2 pr-20 py-1 rounded mb-2">
-                <div class="italic text-gray-700 text-sm">"Replying to"</div>
-                <div inner_html=move || reply_text.clone()></div>
-            </div>
-        }
-        .into_any()
-        } else {
-            ().into_any()
-        }
     };
     let is_edited = {
         let message = message.clone();
-        move || message.get().message.prev_versions.len() > 0
+        move || !message.get().message.prev_versions.is_empty()
     };
     let edited_html = move || {
         if is_edited() {
@@ -484,6 +472,7 @@ fn MessageDisplay(
             ().into_any()
         }
     };
+    let reply_message = Signal::derive(reply_message);
     view! {
         <div class="hover:bg-gray-200 transition w-screen px-2 py-4">
             {let message = message.clone(); let name = name.clone(); move || {
@@ -496,14 +485,14 @@ fn MessageDisplay(
                     }.into_any()
                 }
             }}
-            {reply_box}
             <div class="hover:bg-gray-200 transition flex flex-row w-full">
                 <div class="grow pr-8">
-                    <div>
-                        <p class="font-bold text-gray-700">{ let message = message.clone(); move || message.get().message.sender }</p>
-                        {edited_html}
+                    <div class="text-gray-700">
+                        <span class="font-bold">{ let message = message.clone(); move || message.get().message.sender }</span>
+                        <span class="text-it">{edited_html}</span>
                     </div>
-                    <div inner_html={ let message = message.clone(); move || message.get().message.message }></div>
+                    <ReplyInfo message=reply_message />
+                    <div inner_html={ let message = message.clone(); move || message.get().message.message_html_safe }></div>
                 </div>
                 <div class="text-right text-gray-700 flex flex-row items-center shrink-0">
                     <div class="text-right w-full">

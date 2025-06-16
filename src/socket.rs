@@ -12,7 +12,7 @@ pub struct UserMessage {
     pub message_html_safe: Option<String>,
     pub reply_to: Option<u32>,
     pub id: u32,
-    pub prev_versions: Vec<String>,
+    pub is_edited: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -36,7 +36,7 @@ pub enum ClientMessage {
     SendMessage { message: UserMessage },
     Typed,
     ReadMessages { earliest: u32 },
-    VisibilityUpdate(VisibilityState),
+    VisibilityUpdate(bool),
     MakeEdit { message: u32, new_message: String },
 }
 
@@ -241,14 +241,18 @@ where
                     }
                     Some(ServerMessage::MessagesRead { by_user, earliest }) => {
                         messages.update(move |messages| {
-                            for message in messages
-                                .iter_mut()
-                                .filter(|i| i.get().message.id >= *earliest)
-                            {
-                                if !message.get().read_by.contains(by_user) {
-                                    message.update(|v| {
-                                        v.read_by.push(by_user.clone())
-                                    });
+                            for message in messages.iter_mut().filter(|i| {
+                                i.get_untracked().message.id >= *earliest
+                            }) {
+                                if !message
+                                    .get_untracked()
+                                    .read_by
+                                    .contains(by_user)
+                                {
+                                    message
+                                        .get_untracked()
+                                        .read_by
+                                        .push(by_user.clone())
                                 }
                             }
                         });
@@ -272,20 +276,20 @@ where
                         new_html,
                         new_short,
                     }) => {
-                        messages.update(move |messages| {
-                            if let Some(msg) = messages
-                                .iter_mut()
-                                .find(|i| i.get().message.id == *message)
-                            {
-                                msg.update(|v| {
-                                    v.message.message_md = new_md.clone();
-                                    v.message.message_html_safe =
-                                        Some(new_html.clone());
-                                    v.message.message_short =
-                                        Some(new_short.clone());
-                                });
-                            }
-                        });
+                        if let Some(msg) = messages
+                            .get()
+                            .iter_mut()
+                            .find(|i| i.get_untracked().message.id == *message)
+                        {
+                            msg.update(|msg| {
+                                msg.message.message_md = new_md.clone();
+                                msg.message.message_html_safe =
+                                    Some(new_html.clone());
+                                msg.message.message_short =
+                                    Some(new_short.clone());
+                                msg.message.is_edited = true;
+                            });
+                        }
                     }
                 })
             });
@@ -330,7 +334,7 @@ where
                 message_short: None,
                 message_html_safe: None,
                 reply_to,
-                prev_versions: vec![],
+                is_edited: false,
             },
         };
         (self.send)(&message);
@@ -343,13 +347,20 @@ where
         let earliest = earliest.get_untracked().message.id;
         (self.send)(&ClientMessage::ReadMessages { earliest });
     }
+    pub fn edit_message(&self, message: u32, new_message: String) {
+        let message = ClientMessage::MakeEdit {
+            message,
+            new_message,
+        };
+        (self.send)(&message)
+    }
     pub fn ready(&self) -> Signal<ConnectionReadyState> {
         self.ready
     }
     pub fn type_(&self) {
         (self.send)(&ClientMessage::Typed);
     }
-    pub fn update_visiblity(&self, vis: impl Into<VisibilityState>) {
-        (self.send)(&ClientMessage::VisibilityUpdate(vis.into()));
+    pub fn update_visiblity(&self, vis: bool) {
+        (self.send)(&ClientMessage::VisibilityUpdate(vis));
     }
 }

@@ -2,169 +2,26 @@ use std::sync::Arc;
 
 use codee::string::FromToStringCodec;
 use js_sys::Object;
-use leptos::{
-    ev::SubmitEvent,
-    html::{Input, Textarea},
-    prelude::*,
-};
-use leptos_meta::{provide_meta_context, MetaTags, Stylesheet, Title};
-use leptos_router::{
-    components::{Route, Router, Routes},
-    StaticSegment,
-};
+use leptos::wasm_bindgen::{prelude::Closure, JsCast};
+use leptos::{html::Textarea, prelude::*};
 use leptos_use::{
-    use_cookie, use_document_visibility, use_web_notification,
-    use_websocket_with_options, UseWebSocketOptions,
+    use_web_notification, use_websocket_with_options, use_window_focus,
+    UseWebSocketOptions,
 };
-
-use leptos::wasm_bindgen::prelude::*;
-use leptos::wasm_bindgen::JsCast;
-use leptos::web_sys::{CustomEvent, EventTarget};
-use serde::{Deserialize, Serialize};
+use web_sys::{CustomEvent, EventTarget};
 
 use crate::socket::UserMessageClient;
 
-#[derive(Serialize, Deserialize, Clone)]
-struct Settings {
-    notification_settings: NotificationSetting,
-}
-#[derive(Serialize, Deserialize, Clone)]
-enum NotificationSetting {
-    AwayOnly,
-    Always,
-    Never,
-}
-
-pub fn shell(options: LeptosOptions) -> impl IntoView {
-    view! {
-        <!DOCTYPE html>
-        <html lang="en">
-            <head>
-                <meta charset="utf-8"/>
-                <meta name="viewport" content="width=device-width, initial-scale=1"/>
-                <AutoReload options=options.clone() />
-                <HydrationScripts options/>
-                <MetaTags/>
-                <script type="module" src="https://cdn.jsdelivr.net/npm/emoji-picker-element@^1/index.js"></script>
-            </head>
-            <body>
-                <App/>
-            </body>
-        </html>
-    }
-}
-
-#[component]
-pub fn App() -> impl IntoView {
-    // Provides context that manages stylesheets, titles, meta tags, etc.
-    provide_meta_context();
-
-    let style_url = if std::env::var("NIX_BUILD").is_ok_and(|v| v == "1") {
-        let version = env!("CARGO_PKG_VERSION");
-        format!("/pkg/rss-chat-{version}.css")
-    } else {
-        "/pkg/rss-chat.css".to_string()
-    };
-
-    view! {
-        // injects a stylesheet into the document <head>
-        // id=leptos means cargo-leptos will hot-reload this stylesheet
-        <Stylesheet id="leptos" href=style_url/>
-
-        // sets the document title
-        <Title text="RSS Chat"/>
-
-        // content for this welcome page
-        <Router>
-            <main>
-                <Routes fallback=|| "Page not found.".into_view()>
-                    <Route path=StaticSegment("") view=HomePage/>
-                </Routes>
-            </main>
-        </Router>
-    }
-}
-
-#[component]
-fn HomePage() -> impl IntoView {
-    use leptos_use::{use_permission, PermissionState};
-    let (name, set_name) = use_cookie::<String, FromToStringCodec>("rss-name");
-
-    let notification_permission = use_permission("notifications");
-    let req_perm_node_ref: NodeRef<leptos::html::Dialog> = NodeRef::new();
-
-    Effect::new(move || match notification_permission.get() {
-        PermissionState::Prompt => {
-            if let Some(v) = req_perm_node_ref.get() {
-                let _ = v.show_modal();
-            }
-        }
-        _ => {
-            if let Some(v) = req_perm_node_ref.get() {
-                v.close();
-            }
-        }
-    });
-
-    view! {
-        <dialog class="p-8 rounded" node_ref=req_perm_node_ref>
-            <button
-                class="p-3 rounded shadow bg-gray-100 hover:bg-gray-200 active:bg-gray-400 transition"
-                on:click=|_| {
-                    let Ok(promise) = web_sys::Notification::request_permission() else {
-                        return;
-                    };
-                    leptos::task::spawn_local(async move {
-                        let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
-                    });
-                }
-            >
-                "Allow notifications"
-            </button>
-        </dialog>
-        {move || match name.get() {
-            Some(name) => view! {<Feed name=name/>}.into_any(),
-            _ => view! {<SelectName set_name=set_name/>}.into_any(),
-        }}
-    }
-}
-
-/// Check whether a name is acceptable to use
-fn validate_name(name: &str) -> bool {
-    let name = name.trim().to_lowercase();
-    !(name.ends_with("(bot)")
-        | name.contains("system")
-        | name.contains("admin")
-        | (name.is_empty()))
-}
-
-#[component]
-fn SelectName(set_name: WriteSignal<Option<String>>) -> impl IntoView {
-    let input_node_ref: NodeRef<Input> = NodeRef::new();
-    let on_submit = move |ev: SubmitEvent| {
-        ev.prevent_default();
-        let Some(name) = input_node_ref.get().map(|v| v.value()) else {
-            return;
-        };
-        if validate_name(&name) {
-            set_name.set(Some(name.trim().to_string()));
-        }
-    };
-    view! {
-        <main class="h-screen w-screen flex items-center">
-            <div class="flex flex-col items-center w-full">
-                <form class="bg-gray-100 rounded shadow p-6" on:submit=on_submit>
-                    <input node_ref=input_node_ref placeholder="Enter your name..." class="p-2"/>
-                    <button type="submit" class="p-2 ml-2 rounded bg-white hover:bg-gray-200 active:bg-gray-400 active:shadow transition-all">"Join"</button>
-                </form>
-            </div>
-        </main>
-    }
+#[derive(Clone)]
+enum MessageReference {
+    None,
+    Replying(ArcRwSignal<UserMessageClient>),
+    Editing(ArcRwSignal<UserMessageClient>),
 }
 
 /// Renders the home page of your application.
 #[component]
-fn Feed(name: String) -> impl IntoView {
+pub fn Feed(name: String) -> impl IntoView {
     use crate::socket::*;
     use leptos_use::UseWebSocketReturn;
 
@@ -202,36 +59,30 @@ fn Feed(name: String) -> impl IntoView {
 
     let messages = connection.messages();
 
-    let visibility = use_document_visibility();
+    let visible = use_window_focus();
 
     {
         let conn = connection.clone();
         Effect::new(move || {
-            conn.update_visiblity(visibility.get());
+            conn.update_visiblity(visible.get());
         });
     }
 
     // Handle read receipts and notifications when receiving new messages
     {
-        use leptos::web_sys::VisibilityState;
         let conn = connection.clone();
         Effect::new(move || {
             if let Some(ServerMessage::MessageSent { message }) =
                 conn.message.get()
             {
-                match visibility.get_untracked() {
-                    VisibilityState::Hidden => {
-                        (use_web_notification().show)(
-                            leptos_use::ShowOptions::default()
-                                .title(format!(
-                                    "Message from {}",
-                                    message.sender
-                                ))
-                                .body(message.get_short()),
-                        );
-                    }
-                    VisibilityState::Visible => conn.read_messages(),
-                    _ => (),
+                if visible.get_untracked() {
+                    conn.read_messages();
+                } else {
+                    (use_web_notification().show)(
+                        leptos_use::ShowOptions::default()
+                            .title(format!("Message from {}", message.sender))
+                            .body(message.get_short()),
+                    );
                 }
             }
         });
@@ -240,7 +91,7 @@ fn Feed(name: String) -> impl IntoView {
     {
         let conn = connection.clone();
         Effect::new(move |prev: Option<bool>| {
-            if visibility.get() == leptos::web_sys::VisibilityState::Visible {
+            if visible.get() {
                 if prev.is_some_and(|v| !v) {
                     conn.read_messages();
                 }
@@ -253,18 +104,34 @@ fn Feed(name: String) -> impl IntoView {
 
     let (message_input, set_message_input) = signal(String::new());
     let message_node_ref: NodeRef<Textarea> = NodeRef::new();
-    let (reply, set_reply) = signal::<Option<u32>>(None);
+
+    let ref_info = RwSignal::new(MessageReference::None);
 
     let on_submit = {
         let connection = connection.clone();
         let name = name.clone();
         move || {
-            connection.send_message(name.clone(), message_input.get(), reply());
+            let reply = if let MessageReference::Replying(msg) = ref_info.get()
+            {
+                Some(msg.get().message.id)
+            } else {
+                None
+            };
+            if let MessageReference::Editing(msg) = ref_info.get() {
+                connection
+                    .edit_message(msg.get().message.id, message_input.get());
+            } else {
+                connection.send_message(
+                    name.clone(),
+                    message_input.get(),
+                    reply,
+                );
+            }
             set_message_input.set(String::new());
             if let Some(message_el) = message_node_ref.get() {
                 let _ = message_el.focus();
             }
-            set_reply.set(None);
+            ref_info.set(MessageReference::None);
         }
     };
 
@@ -280,17 +147,6 @@ fn Feed(name: String) -> impl IntoView {
     };
 
     let (emoji_picker_open, set_emoji_picker_open) = signal(false);
-
-    let reply_message = move || {
-        reply.get().and_then(|r| {
-            messages
-                .get()
-                .iter()
-                .find(|m| m.get().message.id == r)
-                .map(|v| v.get().clone())
-        })
-    };
-    let reply_message = Signal::derive(reply_message);
 
     view! {
         {
@@ -344,11 +200,12 @@ fn Feed(name: String) -> impl IntoView {
                 false => view!{"Users"}.into_any(),
             }}
         </div>
-        <Messages messages=messages name=name.clone() set_reply=set_reply />
+        <Messages messages=messages name=name.clone() ref_info=ref_info />
         <div class="fixed bottom-0 left-0 flex w-screen flex-col items-center justify-center">
-            <ReplyInfo message=reply_message />
+            // <ReplyInfo message=reply_message />
+            // <EditingInfo message=editing_message />
+            <TypingReferenceInfo ref_info=ref_info/>
             <form
-                // class="fixed bottom-0 left-0 flex w-screen flex-row items-center justify-center gap-2 bg-gray-200 p-3"
                 class="flex w-screen flex-row items-center justify-center gap-2 bg-gray-200 p-3"
                 on:submit={
                     let on_submit = on_submit.clone();
@@ -367,6 +224,7 @@ fn Feed(name: String) -> impl IntoView {
                         autocomplete="off"
                         spellcheck="false"
                         on:input:target=move |ev| {
+                            ev.prevent_default();
                             set_message_input.set(ev.target().value());
                             connection.type_();
                         }
@@ -391,39 +249,60 @@ fn Feed(name: String) -> impl IntoView {
 }
 
 #[component]
-fn ReplyInfo(message: Signal<Option<UserMessageClient>>) -> impl IntoView {
+fn TypingReferenceInfo(ref_info: RwSignal<MessageReference>) -> impl IntoView {
     move || {
-        if let Some(UserMessageClient {
-            message:
-                crate::socket::UserMessage {
-                    sender: sender_name,
-                    message_short: reply_text,
-                    ..
-                },
-            ..
-        }) = message.get()
-        {
-            view! {
-                <div class="bg-gray-100 pl-2 pr-20 py-1 rounded mb-2">
-                    <div class="text-gray-700 text-sm">
-                        <span class="italic">"Replying to "</span>
-                        {sender_name}
-                    </div>
-                    <div inner_html=move || reply_text.clone()></div>
-                </div>
+        let str_info: &'static str;
+        let msg: ArcRwSignal<UserMessageClient>;
+        match ref_info.get() {
+            MessageReference::None => return ().into_any(),
+            MessageReference::Editing(emsg) => {
+                str_info = "Editing ";
+                msg = emsg;
             }
-            .into_any()
-        } else {
-            ().into_any()
+            MessageReference::Replying(rmsg) => {
+                str_info = "Replying to ";
+                msg = rmsg;
+            }
         }
+        view! {
+            <div class="bg-gray-100 px-2 py-1 rounded mb-2 flex flex-row w-1/2">
+                <div class="grow">
+                    <div class="text-gray-700 text-sm">
+                        <span class="italic">{str_info}</span>
+                        {let msg = msg.clone(); move || msg.get().message.sender}
+                    </div>
+                    <div inner_html=move || msg.get().message.message_short></div>
+                </div>
+                <button
+                    class="p-1 rounded shadow m-2"
+                    on:click=move |_ev| {
+                        ref_info.set(MessageReference::None);
+                    }
+                >"❌"</button>
+            </div>
+        }
+        .into_any()
     }
+}
+#[component]
+fn ShowReply(msg: UserMessageClient) -> impl IntoView {
+    view! {
+        <div class="bg-gray-100 pl-2 pr-12 py-1 rounded mb-2 w-max">
+            <div class="text-gray-700 text-sm grow">
+                <span class="italic">"Replying to "</span>
+                {let msg = msg.clone(); move || msg.message.sender.clone()}
+            </div>
+            <div inner_html=move || msg.message.message_short.clone()></div>
+        </div>
+    }
+    .into_any()
 }
 
 #[component]
 fn Messages(
     messages: ReadSignal<Vec<ArcRwSignal<crate::socket::UserMessageClient>>>,
     name: String,
-    set_reply: WriteSignal<Option<u32>>,
+    ref_info: RwSignal<MessageReference>,
 ) -> impl IntoView {
     view! {
         <div>
@@ -434,7 +313,7 @@ fn Messages(
                 <MessageDisplay
                     name=name.clone()
                     message=message.clone()
-                    set_reply=set_reply
+                    ref_info=ref_info
                     messages=messages/>
             </For>
         </div>
@@ -445,8 +324,8 @@ fn Messages(
 fn MessageDisplay(
     name: String,
     message: ArcRwSignal<UserMessageClient>,
-    set_reply: WriteSignal<Option<u32>>,
     messages: ReadSignal<Vec<ArcRwSignal<UserMessageClient>>>,
+    ref_info: RwSignal<MessageReference>,
 ) -> impl IntoView {
     let message_2 = message.clone();
     let reply_message = move || {
@@ -460,7 +339,7 @@ fn MessageDisplay(
     };
     let is_edited = {
         let message = message.clone();
-        move || !message.get().message.prev_versions.is_empty()
+        move || message.get().message.is_edited
     };
     let edited_html = move || {
         if is_edited() {
@@ -472,7 +351,11 @@ fn MessageDisplay(
             ().into_any()
         }
     };
-    let reply_message = Signal::derive(reply_message);
+    let can_edit = {
+        let msg = message.clone();
+        let name = name.clone();
+        move || msg.get().message.sender == name
+    };
     view! {
         <div class="hover:bg-gray-200 transition w-screen px-2 py-4">
             {let message = message.clone(); let name = name.clone(); move || {
@@ -491,7 +374,9 @@ fn MessageDisplay(
                         <span class="font-bold">{ let message = message.clone(); move || message.get().message.sender }</span>
                         <span class="text-it">{edited_html}</span>
                     </div>
-                    <ReplyInfo message=reply_message />
+                    {move || if let Some(msg) = reply_message() {
+                        view!{<ShowReply msg=msg/>}.into_any()
+                    } else { ().into_any() }}
                     <div inner_html={ let message = message.clone(); move || message.get().message.message_html_safe }></div>
                 </div>
                 <div class="text-right text-gray-700 flex flex-row items-center shrink-0">
@@ -502,20 +387,58 @@ fn MessageDisplay(
                         }
                     </div>
                 </div>
-                <div class="flex flex-col items-center justify-center ml-3">
-                    <button
-                        class="p-2 rounded shadow bg-white hover:bg-gray-200 active:bg-gray-400 transition hover:cursor-pointer"
-                        on:click=
-                            move |ev| {
-                                ev.prevent_default();
-                                set_reply.set(Some(message.get().message.id))
-                            }
-                    >
-                        "Reply"
-                    </button>
+                <div class="flex flex-row items-center justify-center ml-3 gap-2">
+                    <ReplyButton message=message.clone() ref_info=ref_info/>
+                    {let message = message.clone(); move || if can_edit() { view! {
+                        <EditButton message=message.clone() ref_info=ref_info/>
+                    }.into_any() } else { ().into_any() }}
                 </div>
             </div>
         </div>
+    }
+}
+
+#[component]
+fn EditButton(
+    message: ArcRwSignal<UserMessageClient>,
+    ref_info: RwSignal<MessageReference>,
+) -> impl IntoView {
+    view! {
+        <button
+            class="p-2 rounded shadow bg-white hover:bg-gray-200 active:bg-gray-400 transition hover:cursor-pointer"
+            on:click=
+            move |ev| {
+                ev.prevent_default();
+                // set_reply.set(Some(message.get().message.id))
+                ref_info.set(
+                    MessageReference::Editing(message.clone())
+                )
+            }
+        >
+            "✏️"
+        </button>
+    }
+}
+#[component]
+fn ReplyButton(
+    message: ArcRwSignal<UserMessageClient>,
+    ref_info: RwSignal<MessageReference>,
+) -> impl IntoView {
+    view! {
+        <button
+            class="p-2 rounded shadow bg-white hover:bg-gray-200 active:bg-gray-400 transition hover:cursor-pointer"
+            on:click= {
+                let message = message.clone();
+                move |ev| {
+                    ev.prevent_default();
+                    ref_info.set(
+                        MessageReference::Replying(message.clone())
+                    )
+                }
+            }
+        >
+            "Reply"
+        </button>
     }
 }
 

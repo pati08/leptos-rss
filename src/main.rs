@@ -1,12 +1,12 @@
 #![feature(let_chains)]
 
 // TODO:
-// - [ ] Improve connection reliability
-// - [ ] Improve visibility detection
-// - [ ] Add message editing
+// - Improve connection reliability
+// - Improve visibility detection
+// - Add message editing
 
 use cfg_if::cfg_if;
-use rss_chat::socket::{ServerMessage, UserMessage, VisibilityState};
+use rss_chat::socket::{ServerMessage, UserMessage};
 
 cfg_if! {
     if #[cfg(feature = "ssr")] {
@@ -36,7 +36,7 @@ enum ServerStateMessage {
     UserTyped { name: String },
     NewMessage { message: UserMessage },
     UserReadMessages { user: String, earliest: u32 },
-    VisbilityUpdate { user: String, vis: VisibilityState },
+    VisbilityUpdate { user: String, vis: bool },
     MessageEdited { message: u32, new_message: String },
 }
 
@@ -172,7 +172,6 @@ async fn main() {
 
                     message.message_html_safe = Some(message_html_safe);
                     message.message_short = Some(message.get_short());
-                    log::debug!("Sending message:\n{message:?}");
                     send_msg(ServerMessage::MessageSent {
                         message: message.clone(),
                     });
@@ -203,21 +202,14 @@ async fn main() {
                     });
                 }
                 ServerStateMessage::VisbilityUpdate { user, vis } => {
-                    match vis {
-                        VisibilityState::Hidden => {
-                            if viewing_users.contains(&user) {
-                                viewing_users.retain(|i| *i != user);
-                                send_msg(ServerMessage::UserNotObserving {
-                                    user,
-                                });
-                            }
+                    if vis {
+                        if !viewing_users.contains(&user) {
+                            viewing_users.push(user.clone());
+                            send_msg(ServerMessage::UserObserving { user });
                         }
-                        VisibilityState::Visible => {
-                            if !viewing_users.contains(&user) {
-                                viewing_users.push(user.clone());
-                                send_msg(ServerMessage::UserObserving { user });
-                            }
-                        }
+                    } else if viewing_users.contains(&user) {
+                        viewing_users.retain(|i| *i != user);
+                        send_msg(ServerMessage::UserNotObserving { user });
                     }
                 }
                 ServerStateMessage::MessageEdited {
@@ -404,6 +396,7 @@ async fn handle_socket_write(
 
     let mut rx = state.state_broadcast_tx.subscribe();
     while let Ok(msg) = rx.recv().await {
+        log::debug!("Sending message over WS:\n{msg:#?}");
         let encoded = match MsgpackSerdeCodec::encode_bin(&msg) {
             Ok(v) => v,
             Err(e) => {

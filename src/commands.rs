@@ -14,8 +14,9 @@ pub async fn react_to_message(message: UserMessage, state: AppState) {
                     message_md: msg,
                     message_short: None,
                     message_html_safe: None,
-                    reply_to: message.reply_to,
+                    reply_to: Some(message.id),
                     id: 0,
+                    is_edited: false,
                 },
             })
             .await;

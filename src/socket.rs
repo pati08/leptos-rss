@@ -12,6 +12,7 @@ pub struct UserMessage {
     pub message_html_safe: Option<String>,
     pub reply_to: Option<u32>,
     pub id: u32,
+    pub is_edited: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -35,18 +36,40 @@ pub enum ClientMessage {
     SendMessage { message: UserMessage },
     Typed,
     ReadMessages { earliest: u32 },
-    VisibilityUpdate(VisibilityState),
+    VisibilityUpdate(bool),
+    MakeEdit { message: u32, new_message: String },
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub enum ServerMessage {
-    MessagesRead { by_user: String, earliest: u32 },
-    MessageSent { message: UserMessage },
-    UserTyping { user: String },
-    UserStoppedTyping { user: String },
-    OnlineUsersUpdate { users: Vec<String> },
-    UserObserving { user: String },
-    UserNotObserving { user: String },
+    MessagesRead {
+        by_user: String,
+        earliest: u32,
+    },
+    MessageSent {
+        message: UserMessage,
+    },
+    UserTyping {
+        user: String,
+    },
+    UserStoppedTyping {
+        user: String,
+    },
+    OnlineUsersUpdate {
+        users: Vec<String>,
+    },
+    UserObserving {
+        user: String,
+    },
+    UserNotObserving {
+        user: String,
+    },
+    ReplaceMessage {
+        message: u32,
+        new_md: String,
+        new_html: String,
+        new_short: String,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -68,15 +91,64 @@ impl std::fmt::Display for Heartbeat {
 impl UserMessage {
     // TODO: reconsider formatting for this
     pub fn get_short(&self) -> String {
-        let message_oneline = self.message_md.replace('\n', " ⏎  ");
-        if message_oneline.len() <= 40 {
-            message_oneline
-        } else {
-            format!(
-                "{}...",
-                message_oneline.chars().take(37).collect::<String>()
-            )
-        }
+        shorten(&self.message_md)
+    }
+    #[cfg(feature = "ssr")]
+    pub fn get_safe_html(&self) -> String {
+        md_to_html(&self.message_md)
+    }
+}
+
+#[cfg(feature = "ssr")]
+pub fn md_to_html(md: &str) -> String {
+    let mut res = md
+        .lines()
+        .map(|line| line.trim_end())
+        .collect::<Vec<_>>()
+        .join("  \n");
+
+    let mut comrak_options = comrak::Options::default();
+    macro_rules! enable_exts {
+        ($($x:ident),+ $(,)?) => {{
+            $(
+                comrak_options.extension.$x = true;
+            )*
+        }};
+    }
+
+    enable_exts! {
+        table,
+        strikethrough,
+        autolink,
+
+        // TODO: Implement CSS for this
+        alerts,
+
+        // TODO: Implement mathjax to SVG, then add math things
+
+        wikilinks_title_after_pipe,
+        underline,
+        subscript,
+        multiline_block_quotes,
+    };
+    comrak_options.render.hardbreaks = true;
+    comrak_options.render.escape = true;
+    comrak_options.render.ignore_empty_links = true;
+    comrak_options.parse.smart = true;
+
+    res = comrak::markdown_to_html(&res, &comrak_options);
+
+    res
+}
+pub fn shorten(md: &str) -> String {
+    let message_oneline = md.replace('\n', " ⏎  ");
+    if message_oneline.len() <= 40 {
+        message_oneline
+    } else {
+        format!(
+            "{}...",
+            message_oneline.chars().take(37).collect::<String>()
+        )
     }
 }
 
@@ -169,14 +241,18 @@ where
                     }
                     Some(ServerMessage::MessagesRead { by_user, earliest }) => {
                         messages.update(move |messages| {
-                            for message in messages
-                                .iter_mut()
-                                .filter(|i| i.get().message.id >= *earliest)
-                            {
-                                if !message.get().read_by.contains(by_user) {
-                                    message.update(|v| {
-                                        v.read_by.push(by_user.clone())
-                                    });
+                            for message in messages.iter_mut().filter(|i| {
+                                i.get_untracked().message.id >= *earliest
+                            }) {
+                                if !message
+                                    .get_untracked()
+                                    .read_by
+                                    .contains(by_user)
+                                {
+                                    message
+                                        .get_untracked()
+                                        .read_by
+                                        .push(by_user.clone())
                                 }
                             }
                         });
@@ -194,6 +270,27 @@ where
                                 .cloned()
                                 .collect();
                         }),
+                    Some(ServerMessage::ReplaceMessage {
+                        message,
+                        new_md,
+                        new_html,
+                        new_short,
+                    }) => {
+                        if let Some(msg) = messages
+                            .get()
+                            .iter_mut()
+                            .find(|i| i.get_untracked().message.id == *message)
+                        {
+                            msg.update(|msg| {
+                                msg.message.message_md = new_md.clone();
+                                msg.message.message_html_safe =
+                                    Some(new_html.clone());
+                                msg.message.message_short =
+                                    Some(new_short.clone());
+                                msg.message.is_edited = true;
+                            });
+                        }
+                    }
                 })
             });
         }
@@ -237,6 +334,7 @@ where
                 message_short: None,
                 message_html_safe: None,
                 reply_to,
+                is_edited: false,
             },
         };
         (self.send)(&message);
@@ -249,13 +347,20 @@ where
         let earliest = earliest.get_untracked().message.id;
         (self.send)(&ClientMessage::ReadMessages { earliest });
     }
+    pub fn edit_message(&self, message: u32, new_message: String) {
+        let message = ClientMessage::MakeEdit {
+            message,
+            new_message,
+        };
+        (self.send)(&message)
+    }
     pub fn ready(&self) -> Signal<ConnectionReadyState> {
         self.ready
     }
     pub fn type_(&self) {
         (self.send)(&ClientMessage::Typed);
     }
-    pub fn update_visiblity(&self, vis: impl Into<VisibilityState>) {
-        (self.send)(&ClientMessage::VisibilityUpdate(vis.into()));
+    pub fn update_visiblity(&self, vis: bool) {
+        (self.send)(&ClientMessage::VisibilityUpdate(vis));
     }
 }

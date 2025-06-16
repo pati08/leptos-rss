@@ -1,10 +1,10 @@
-[workspace]
-resolver = "2"
-
 [package]
 name = "rss-chat"
 version = "1.0.3"
 edition = "2021"
+
+[workspace]
+resolver = "2"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -19,11 +19,11 @@ leptos_meta = { version = "0.7.0" }
 tokio = { version = "1", features = ["rt-multi-thread"], optional = true }
 wasm-bindgen = { version = "=0.2.100", optional = true }
 cfg-if = "1.0.0"
-leptos-use = { version = "0.15.6", features = ["use_websocket", "use_document_visibility", "use_web_notification", "use_permission"] }
+leptos-use = { version = "0.15.6", features = ["use_websocket", "use_window_focus", "use_web_notification", "use_permission"] }
 codee = { version = "0.2.0", features = ["msgpack_serde", "json_serde"] }
 serde = { version = "1.0.217", features = ["derive"] }
 chrono = { version = "0.4.39", features = ["serde"] }
-log = "0.4.25"
+log = { version = "0.4.25", features = ["serde"] }
 futures = { version = "0.3.31", optional = true }
 env_logger = { version = "0.11.6", optional = true }
 console_log = { version = "1.0.0", optional = true, features = ["color"] }

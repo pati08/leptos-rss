@@ -1,12 +1,12 @@
 #![feature(let_chains)]
 
 // TODO:
-// - [ ] Improve connection reliability
-// - [ ] Improve visibility detection
-// - [ ] Add message editing
+// - Improve connection reliability
+// - Improve visibility detection
+// - Add message editing
 
 use cfg_if::cfg_if;
-use rss_chat::socket::{ServerMessage, UserMessage, VisibilityState};
+use rss_chat::socket::{ServerMessage, UserMessage};
 
 cfg_if! {
     if #[cfg(feature = "ssr")] {
@@ -36,7 +36,8 @@ enum ServerStateMessage {
     UserTyped { name: String },
     NewMessage { message: UserMessage },
     UserReadMessages { user: String, earliest: u32 },
-    VisbilityUpdate { user: String, vis: VisibilityState },
+    VisbilityUpdate { user: String, vis: bool },
+    MessageEdited { message: u32, new_message: String },
 }
 
 #[cfg(feature = "ssr")]
@@ -167,49 +168,10 @@ async fn main() {
                     let original = message.clone();
                     message.id = current_message_id;
                     current_message_id += 1;
-                    let mut message_html_safe = message
-                        .message_md
-                        .lines()
-                        .map(|line| line.trim_end()) // Trim trailing spaces
-                        .collect::<Vec<_>>() // Collect into a Vec
-                        .join("  \n"); // Join with Markdown's line break syntax (two spaces + newline)
+                    let message_html_safe = message.get_safe_html();
 
-                    // Configure commonmark extensions
-                    let mut comrak_options = comrak::Options::default();
-                    macro_rules! enable_exts {
-                        ($($x:ident),+ $(,)?) => {{
-                            $(
-                                comrak_options.extension.$x = true;
-                            )*
-                        }};
-                    }
-                    enable_exts! {
-                        table,
-                        strikethrough,
-                        autolink,
-
-                        // TODO: Implement CSS for this
-                        alerts,
-
-                        // TODO: Implement mathjax to SVG, then add math things
-
-                        wikilinks_title_after_pipe,
-                        underline,
-                        subscript,
-                        multiline_block_quotes,
-                    };
-                    comrak_options.render.hardbreaks = true;
-                    comrak_options.render.escape = true;
-                    comrak_options.render.ignore_empty_links = true;
-                    comrak_options.parse.smart = true;
-
-                    message_html_safe = comrak::markdown_to_html(
-                        &message_html_safe,
-                        &comrak_options,
-                    );
                     message.message_html_safe = Some(message_html_safe);
                     message.message_short = Some(message.get_short());
-                    log::debug!("Sending message:\n{message:?}");
                     send_msg(ServerMessage::MessageSent {
                         message: message.clone(),
                     });
@@ -240,23 +202,25 @@ async fn main() {
                     });
                 }
                 ServerStateMessage::VisbilityUpdate { user, vis } => {
-                    match vis {
-                        VisibilityState::Hidden => {
-                            if viewing_users.contains(&user) {
-                                viewing_users.retain(|i| *i != user);
-                                send_msg(ServerMessage::UserNotObserving {
-                                    user,
-                                });
-                            }
+                    if vis {
+                        if !viewing_users.contains(&user) {
+                            viewing_users.push(user.clone());
+                            send_msg(ServerMessage::UserObserving { user });
                         }
-                        VisibilityState::Visible => {
-                            if !viewing_users.contains(&user) {
-                                viewing_users.push(user.clone());
-                                send_msg(ServerMessage::UserObserving { user });
-                            }
-                        }
+                    } else if viewing_users.contains(&user) {
+                        viewing_users.retain(|i| *i != user);
+                        send_msg(ServerMessage::UserNotObserving { user });
                     }
                 }
+                ServerStateMessage::MessageEdited {
+                    message,
+                    new_message,
+                } => send_msg(ServerMessage::ReplaceMessage {
+                    message,
+                    new_html: rss_chat::socket::md_to_html(&new_message),
+                    new_short: rss_chat::socket::shorten(&new_message),
+                    new_md: new_message,
+                }),
             }
         }
     });
@@ -401,6 +365,18 @@ async fn handle_socket_read(
                     })
                     .await;
             }
+            ClientMessage::MakeEdit {
+                message,
+                new_message,
+            } => {
+                let _ = state
+                    .state_tx
+                    .send(ServerStateMessage::MessageEdited {
+                        message,
+                        new_message,
+                    })
+                    .await;
+            }
         }
     }
     let _ = state
@@ -420,6 +396,7 @@ async fn handle_socket_write(
 
     let mut rx = state.state_broadcast_tx.subscribe();
     while let Ok(msg) = rx.recv().await {
+        log::debug!("Sending message over WS:\n{msg:#?}");
         let encoded = match MsgpackSerdeCodec::encode_bin(&msg) {
             Ok(v) => v,
             Err(e) => {

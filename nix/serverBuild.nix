@@ -4,7 +4,7 @@
   crane,
 }: let
   src = lib.cleanSourceWith {
-    src = ./.;
+    src = ./..;
     filter = path: type:
       ((lib.hasSuffix "\.html" path) ||
       (lib.hasSuffix "\.txt" path) ||

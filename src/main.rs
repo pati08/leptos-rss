@@ -77,7 +77,9 @@ async fn main() {
         tokio::sync::mpsc::channel(STATE_CHANNEL_CAPACITY);
 
     let ai_context = AiContext::new(
-        &std::env::var("GROQ_API_KEY").expect("No api key provided"),
+        &std::env::var("INFERENCE_API_KEY").expect("No api key provided"),
+        &std::env::var("INFERENCE_URL").expect("No api endpoint provided"),
+        &std::env::var("INFERENCE_MODEL").expect("No model provided"),
     );
 
     let app_state = AppStateExt {

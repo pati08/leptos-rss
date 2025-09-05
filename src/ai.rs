@@ -11,9 +11,10 @@ use tokio::sync::Mutex;
 pub struct AiContext {
     client: Client<OpenAIConfig>,
     bots: Mutex<Vec<Bot>>,
+    model: String,
 }
 impl AiContext {
-    pub fn new(api_key: &str) -> AiContext {
+    pub fn new(api_key: &str, inference_url: &str, model: &str) -> AiContext {
         let bots = Mutex::new(vec![Bot::new(
             "Greg".to_string(),
             "System".to_string(),
@@ -23,9 +24,13 @@ impl AiContext {
         let client = Client::with_config(
             OpenAIConfig::new()
                 .with_api_key(api_key)
-                .with_api_base("https://api.groq.com/openai/v1"),
+                .with_api_base(inference_url),
         );
-        AiContext { bots, client }
+        AiContext {
+            bots,
+            client,
+            model: model.to_string(),
+        }
     }
     pub async fn get_response(
         &self,
@@ -43,7 +48,9 @@ impl AiContext {
         } else {
             bots.first_mut().ok_or(AiResponseError::NoBotsFound)
         }?;
-        let response = bot.create_response(query, user, &self.client).await?;
+        let response = bot
+            .create_response(query, user, &self.client, &self.model)
+            .await?;
         Ok(AiResponse {
             bot_name: bot.name.clone(),
             response: response.content.unwrap_or_default(),
@@ -114,6 +121,7 @@ impl Bot {
         query: &str,
         user: &str,
         client: &Client<OpenAIConfig>,
+        model: &str,
     ) -> Result<ChatCompletionResponseMessage, OpenAIError> {
         use async_openai::types::{
             ChatCompletionRequestUserMessage,
@@ -133,7 +141,7 @@ impl Bot {
 
         let mut request_args = CreateChatCompletionRequestArgs::default();
         request_args.messages(messages);
-        request_args.model("llama-3.3-70b-versatile");
+        request_args.model(model);
 
         Ok(client
             .chat()

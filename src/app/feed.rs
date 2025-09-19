@@ -8,7 +8,7 @@ use leptos_use::{
     use_web_notification, use_websocket_with_options, use_window_focus,
     UseWebSocketOptions,
 };
-use web_sys::{CustomEvent, EventTarget};
+use web_sys::{CustomEvent, EventTarget, MouseEvent};
 
 use crate::socket::UserMessageClient;
 
@@ -16,8 +16,10 @@ use crate::socket::UserMessageClient;
 enum MessageReference {
     None,
     Replying(ArcRwSignal<UserMessageClient>),
-    Editing(ArcRwSignal<UserMessageClient>),
 }
+
+#[derive(Clone)]
+struct Editor(Arc<dyn Fn(u32, String) + Send + Sync + 'static>);
 
 /// Renders the home page of your application.
 #[component]
@@ -44,6 +46,17 @@ pub fn Feed(name: String) -> impl IntoView {
         send,
         name.clone(),
     ));
+
+    let editor = {
+        let connection = connection.clone();
+        move |message, new_message| {
+            connection.edit_message(message, new_message)
+        }
+    };
+
+    provide_context(Editor(Arc::new(editor)));
+
+    provide_context(Arc::clone(&connection));
 
     let users = connection.users();
     let users = {
@@ -117,16 +130,12 @@ pub fn Feed(name: String) -> impl IntoView {
             } else {
                 None
             };
-            if let MessageReference::Editing(msg) = ref_info.get() {
-                connection
-                    .edit_message(msg.get().message.id, message_input.get());
-            } else {
-                connection.send_message(
-                    name.clone(),
-                    message_input.get(),
-                    reply,
-                );
-            }
+            // if let MessageReference::Editing(msg) = ref_info.get() {
+            //     connection
+            //         .edit_message(msg.get().message.id, message_input.get());
+            // } else {
+            connection.send_message(name.clone(), message_input.get(), reply);
+            // }
             set_message_input.set(String::new());
             if let Some(message_el) = message_node_ref.get() {
                 let _ = message_el.focus();
@@ -255,10 +264,6 @@ fn TypingReferenceInfo(ref_info: RwSignal<MessageReference>) -> impl IntoView {
         let msg: ArcRwSignal<UserMessageClient>;
         match ref_info.get() {
             MessageReference::None => return ().into_any(),
-            MessageReference::Editing(emsg) => {
-                str_info = "Editing ";
-                msg = emsg;
-            }
             MessageReference::Replying(rmsg) => {
                 str_info = "Replying to ";
                 msg = rmsg;
@@ -356,6 +361,52 @@ fn MessageDisplay(
         let name = name.clone();
         move || msg.get().message.sender == name
     };
+    let editing_text: RwSignal<Option<String>> = RwSignal::new(None);
+    let editing_node_ref: NodeRef<Textarea> = NodeRef::new();
+
+    let edit_button_text = move || {
+        if editing_text.get().is_some() {
+            "✔️"
+        } else {
+            "✏️"
+        }
+    };
+
+    let editor: Editor = use_context().expect("editor not provided in context");
+    let m2 = message.clone();
+    let edit_button_action = {
+        let message = message.clone();
+        move |ev: MouseEvent| {
+            ev.prevent_default();
+            if editing_text.get().is_some() {
+                (editor.0)(
+                    m2.get_untracked().message.id,
+                    editing_node_ref
+                        .get_untracked()
+                        .expect("hanging node ref")
+                        .value(),
+                );
+                editing_text.set(None);
+            } else {
+                editing_text
+                    .set(Some(message.get_untracked().message.message_md));
+            }
+        }
+    };
+    Effect::new(move || {
+        if let Some(v) = editing_node_ref.get() {
+            if let Err(e) = v.focus() {
+                leptos::logging::log!("failed to focus editing box: {e:?}");
+            };
+            if let Err(e) = v.set_selection_start(Some(v.value().len() as u32))
+            {
+                leptos::logging::log!(
+                    "failed to move cursor in editing box: {e:?}"
+                );
+            };
+        }
+    });
+
     view! {
         <div class="hover:bg-gray-200 transition w-screen px-2 py-4">
             {let message = message.clone(); let name = name.clone(); move || {
@@ -377,7 +428,27 @@ fn MessageDisplay(
                     {move || if let Some(msg) = reply_message() {
                         view!{<ShowReply msg=msg/>}.into_any()
                     } else { ().into_any() }}
-                    <div inner_html={ let message = message.clone(); move || message.get().message.message_html_safe }></div>
+                    {let message = message.clone(); let edit_button_action = edit_button_action.clone(); move || {
+                        if let Some(v) = editing_text.get() {
+                            view!{
+                                <textarea node_ref=editing_node_ref inner_html=v
+                                on:keydown={
+                                    let edit_button_action = edit_button_action.clone();
+                                    move |ev| {
+                                        if ev.key() == "Enter" && !ev.shift_key() {
+                                            ev.prevent_default();
+                                            edit_button_action(MouseEvent::new("").unwrap());
+                                        }
+                                    }
+                                }
+                                class="rounded-sm bg-gray-50 px-3 ring-2 ring-gray-100 transition focus:outline-none focus:ring-gray-700"/>
+                            }.into_any()
+                        } else {
+                            view!{
+                                <div inner_html={ let message = message.clone(); move || message.get().message.message_html_safe }></div>
+                            }.into_any()
+                        }
+                    }}
                 </div>
                 <div class="text-right text-gray-700 flex flex-row items-center shrink-0">
                     <div class="text-right w-full">
@@ -389,36 +460,26 @@ fn MessageDisplay(
                 </div>
                 <div class="flex flex-row items-center justify-center ml-3 gap-2">
                     <ReplyButton message=message.clone() ref_info=ref_info/>
-                    {let message = message.clone(); move || if can_edit() { view! {
-                        <EditButton message=message.clone() ref_info=ref_info/>
-                    }.into_any() } else { ().into_any() }}
+                    {
+                        let edit_button_action = edit_button_action.clone();
+                        move || if can_edit() {
+                            let edit_button_action = edit_button_action.clone();
+                            view! {
+                                <button
+                                    class="p-2 rounded shadow bg-white hover:bg-gray-200 active:bg-gray-400 transition hover:cursor-pointer"
+                                    on:click=edit_button_action.clone()
+                                >
+                                    {move || edit_button_text}
+                                </button>
+                            }.into_any()
+                        } else { ().into_any() }
+                    }
                 </div>
             </div>
         </div>
     }
 }
 
-#[component]
-fn EditButton(
-    message: ArcRwSignal<UserMessageClient>,
-    ref_info: RwSignal<MessageReference>,
-) -> impl IntoView {
-    view! {
-        <button
-            class="p-2 rounded shadow bg-white hover:bg-gray-200 active:bg-gray-400 transition hover:cursor-pointer"
-            on:click=
-            move |ev| {
-                ev.prevent_default();
-                // set_reply.set(Some(message.get().message.id))
-                ref_info.set(
-                    MessageReference::Editing(message.clone())
-                )
-            }
-        >
-            "✏️"
-        </button>
-    }
-}
 #[component]
 fn ReplyButton(
     message: ArcRwSignal<UserMessageClient>,

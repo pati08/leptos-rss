@@ -6,6 +6,7 @@ use leptos::{
     ev::SubmitEvent,
     html::{Input, Textarea},
     prelude::*,
+    task::spawn_local,
 };
 use leptos_meta::{provide_meta_context, MetaTags, Stylesheet, Title};
 use leptos_router::{
@@ -13,14 +14,15 @@ use leptos_router::{
     StaticSegment,
 };
 use leptos_use::{
-    use_cookie, use_document_visibility, use_web_notification,
-    use_websocket_with_options, UseWebSocketOptions,
+    use_cookie, use_document_visibility, use_websocket_with_options,
+    UseWebSocketOptions,
 };
 
 use leptos::wasm_bindgen::prelude::*;
 use leptos::wasm_bindgen::JsCast;
 use leptos::web_sys::{CustomEvent, EventTarget};
 use serde::{Deserialize, Serialize};
+use web_sys::{Navigator, ServiceWorkerContainer, Window};
 
 use crate::socket::UserMessageClient;
 
@@ -162,11 +164,54 @@ fn SelectName(set_name: WriteSignal<Option<String>>) -> impl IntoView {
     }
 }
 
+pub async fn register_service_worker() -> Result<(), JsValue> {
+    let window: Window = web_sys::window().unwrap();
+    let navigator: Navigator = window.navigator();
+    let sw_container: ServiceWorkerContainer = navigator.service_worker();
+
+    let fut = sw_container.register("/notifications.js");
+    wasm_bindgen_futures::JsFuture::from(fut).await?;
+    Ok(())
+}
+
+pub fn send_notification(title: &str, body: &str) -> Result<(), JsValue> {
+    let window = web_sys::window().unwrap();
+    let navigator = window.navigator();
+    let sw = navigator.service_worker();
+
+    if let Some(controller) = sw.controller() {
+        let msg = js_sys::Object::new();
+        js_sys::Reflect::set(
+            &msg,
+            &JsValue::from_str("title"),
+            &JsValue::from_str(title),
+        )?;
+
+        let options = js_sys::Object::new();
+        js_sys::Reflect::set(
+            &options,
+            &JsValue::from_str("body"),
+            &JsValue::from_str(body),
+        )?;
+
+        js_sys::Reflect::set(&msg, &JsValue::from_str("options"), &options)?;
+
+        controller.post_message(&msg)?;
+    }
+    Ok(())
+}
+
 /// Renders the home page of your application.
 #[component]
 fn Feed(name: String) -> impl IntoView {
     use crate::socket::*;
     use leptos_use::UseWebSocketReturn;
+
+    spawn_local(async {
+        register_service_worker()
+            .await
+            .expect("failed to register notification service worker");
+    });
 
     let settings =
         use_cookie::<Settings, codee::string::JsonSerdeCodec>("rss-settings");
@@ -209,9 +254,6 @@ fn Feed(name: String) -> impl IntoView {
 
     {
         let conn = connection.clone();
-        let vis = if web_sys::VisibilityState::Visible != visibility.get() {
-        } else {
-        };
         Effect::new(move || {
             conn.update_visiblity(visibility.get());
         });
@@ -227,14 +269,23 @@ fn Feed(name: String) -> impl IntoView {
             {
                 match visibility.get_untracked() {
                     VisibilityState::Hidden => {
-                        (use_web_notification().show)(
-                            leptos_use::ShowOptions::default()
-                                .title(format!(
-                                    "Message from {}",
-                                    message.sender
-                                ))
-                                .body(message.get_short()),
-                        );
+                        let _ = send_notification(
+                            &format!("Message from {}", message.sender),
+                            &message.get_short(),
+                        )
+                        .inspect_err(|e| {
+                            leptos::logging::error!(
+                                "failed to send notification: {e:?}"
+                            )
+                        });
+                        // (use_web_notification().show)(
+                        //     leptos_use::ShowOptions::default()
+                        //         .title(format!(
+                        //             "Message from {}",
+                        //             message.sender
+                        //         ))
+                        //         .body(message.get_short()),
+                        // );
                     }
                     VisibilityState::Visible => conn.read_messages(),
                     _ => (),
